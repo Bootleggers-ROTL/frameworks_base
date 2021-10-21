@@ -288,5 +288,6 @@ public class SystemSettingsValidators {
                 new PackageNameListValidator(","));
         VALIDATORS.put(System.ADVANCED_REBOOT, BOOLEAN_VALIDATOR);
         VALIDATORS.put(System.LOCKSCREEN_ENABLE_POWER_MENU, BOOLEAN_VALIDATOR);
+        VALIDATORS.put(System.TORCH_POWER_BUTTON_GESTURE, BOOLEAN_VALIDATOR);
     }
 }
