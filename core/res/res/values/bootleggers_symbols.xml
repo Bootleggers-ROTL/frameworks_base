@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+     SPDX-FileCopyrightText: 2026 BootleggersROM
+     SPDX-License-Identifier: Apache-2.0
+-->
+<resources>
+
+    <!-- Prop/KeyboxImitationHooks -->
+    <java-symbol type="array" name="config_certifiedBuildProperties" />
+    <java-symbol type="array" name="config_certifiedKeybox" />
+    <java-symbol type="string" name="config_stockFingerprint" />
+    <java-symbol type="string" name="config_netflixSpoofModel" />
+
+    <!-- Launcher configuration -->
+    <java-symbol type="array" name="config_launcherComponents" />
+    <java-symbol type="array" name="config_launcherPackages" />
+
+    <!-- Service/Manager validation bypass packages -->
+    <java-symbol type="array" name="config_fgsTypeValidationBypassPackages" />
+    <java-symbol type="array" name="config_alarmManagerValidationBypassPackages" />
+    <java-symbol type="array" name="config_broadcastReceiverValidationBypassPackages" />
+
+    <!-- API URL to fetch PIF from -->
+    <java-symbol type="string" name="config_pifUpdateUrl" />
+
+</resources>
