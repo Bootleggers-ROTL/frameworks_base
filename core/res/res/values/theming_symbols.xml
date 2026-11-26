@@ -21,4 +21,9 @@
 
   <!-- Bootleg unneccesary gradient declaration | Just for our shishu bars -->
   <java-symbol type="color" name="bootleg_accent_gradient_end_color" />
+
+  <!-- PURE_COLOR theming -->
+  <java-symbol type="color" name="pure_color_accent" />
+  <java-symbol type="color" name="pure_color_tertiary" />
+  <java-symbol type="integer" name="pure_color_tertiary_hue_delta" />
 </resources>

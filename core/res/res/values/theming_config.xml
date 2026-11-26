@@ -21,4 +21,7 @@
     <!-- True if the notification app title should use notification_text_default_color instead of the app icon color
           (which can be altered when config_allowNotificationIconTextTinting is set to true) -->
     <bool name="config_useCustomAppNameTextColor">false</bool>
+
+    <!-- Sets the amount of hue delta offset for tertiary color calculation. -->
+    <integer name="pure_color_tertiary_hue_delta">60</integer>
 </resources>
