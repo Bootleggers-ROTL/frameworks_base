@@ -28,6 +28,7 @@ import static com.android.systemui.theme.ThemeOverlayApplier.COLOR_SOURCE_PRESET
 import static com.android.systemui.theme.ThemeOverlayApplier.OVERLAY_CATEGORY_ACCENT_COLOR;
 import static com.android.systemui.theme.ThemeOverlayApplier.OVERLAY_CATEGORY_DYNAMIC_COLOR;
 import static com.android.systemui.theme.ThemeOverlayApplier.OVERLAY_CATEGORY_SHISHUFIED_COLORS;
+import static com.android.systemui.theme.ThemeOverlayApplier.OVERLAY_CATEGORY_UI_STYLE_ANDROID;
 import static com.android.systemui.theme.ThemeOverlayApplier.OVERLAY_CATEGORY_SYSTEM_PALETTE;
 import static com.android.systemui.theme.ThemeOverlayApplier.OVERLAY_CATEGORY_THEME_STYLE;
 import static com.android.systemui.theme.ThemeOverlayApplier.OVERLAY_COLOR_BOTH;
@@ -46,6 +47,7 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.om.FabricatedOverlay;
 import android.content.om.OverlayIdentifier;
+import android.content.pm.PackageManager.NameNotFoundException;
 import android.content.pm.UserInfo;
 import android.content.res.Configuration;
 import android.content.res.Resources;
@@ -68,6 +70,7 @@ import android.util.SparseIntArray;
 import androidx.annotation.NonNull;
 import androidx.annotation.VisibleForTesting;
 
+import com.android.internal.graphics.ColorUtils;
 import com.android.systemui.CoreStartable;
 import com.android.systemui.Dumpable;
 import com.android.systemui.broadcast.BroadcastDispatcher;
@@ -83,9 +86,13 @@ import com.android.systemui.keyguard.domain.interactor.KeyguardTransitionInterac
 import com.android.systemui.keyguard.shared.model.KeyguardState;
 import com.android.systemui.monet.ColorScheme;
 import com.android.systemui.monet.DynamicColors;
+import com.android.systemui.monet.SchemePureColor;
 import com.android.systemui.monet.PureColorPaletteSpec;
 import com.android.systemui.theme.shishufied.PureColorSettingsReader;
 import com.android.systemui.theme.shishufied.PureColorSpecResolver;
+import com.android.systemui.theme.shishufied.UIStyleColorProfile;
+import com.android.systemui.theme.shishufied.UIStyleSpec;
+import com.android.systemui.theme.shishufied.UIStyleSpecResolver;
 import com.android.systemui.settings.UserTracker;
 import com.android.systemui.statusbar.policy.DeviceProvisionedController;
 import com.android.systemui.statusbar.policy.DeviceProvisionedController.DeviceProvisionedListener;
@@ -176,6 +183,9 @@ public class ThemeOverlayController implements CoreStartable, Dumpable {
     private PureColorPaletteSpec mPureColorPaletteSpec;
     private PureColorSpecResolver mPureColorSpecResolver;
     private FabricatedOverlay mShishufiedColorsOverlay;
+    private boolean mUIStyleSurfaces;
+    private boolean mUIStyleHasColors;
+    private String mAppliedUIStylePackage;
     // If wallpaper color event will be accepted and change the UI colors.
     private boolean mAcceptColorEvents = true;
     // If non-null (per user), colors that were sent to the framework, and processing was deferred
@@ -651,7 +661,7 @@ public class ThemeOverlayController implements CoreStartable, Dumpable {
             mainColor = getNeutralColor(currentColors);
         }
 
-        if (mMainWallpaperColor == mainColor && !forceReload) {
+        if (mMainWallpaperColor == mainColor && !forceReload && mColorScheme != null) {
             return;
         }
         mMainWallpaperColor = mainColor;
@@ -697,16 +707,84 @@ public class ThemeOverlayController implements CoreStartable, Dumpable {
         return usercontext.getSystemService(UserManager.class).isPrivateProfile();
     }
 
+    /**
+     * Returns the UI Style that's set on theme_customization_overlay_packages
+     * or returns null if empty.
+     */
+    private String resolveUIStylePackage() {
+        final String overlayPackageJson = mSecureSettings.getStringForUser(
+                Settings.Secure.THEME_CUSTOMIZATION_OVERLAY_PACKAGES,
+                mUserTracker.getUserId());
+        if (TextUtils.isEmpty(overlayPackageJson)) {
+            return null;
+        }
+        try {
+            final String identifier = new JSONObject(overlayPackageJson)
+                    .optString(OVERLAY_CATEGORY_UI_STYLE_ANDROID, "");
+            if (TextUtils.isEmpty(identifier)) {
+                return null;
+            }
+            final String packageName = OverlayIdentifier.fromString(identifier).getPackageName();
+            return TextUtils.isEmpty(packageName) ? null : packageName;
+        } catch (JSONException e) {
+            Log.i(TAG, "Failed to parse THEME_CUSTOMIZATION_OVERLAY_PACKAGES.", e);
+            return null;
+        }
+    }
+
     private void createOverlays(int color) {
         mPureColorPaletteSpec = mThemeStyle == ThemeStyle.PURE_COLOR
                 ? mPureColorSpecResolver.resolve(mContext.getResources(), color)
                 : null;
-        mDarkColorScheme = new ColorScheme(color, true /* isDark */, mThemeStyle,
-                mContrast, mPureColorPaletteSpec);
-        mLightColorScheme = new ColorScheme(color, false /* isDark */, mThemeStyle,
-                mContrast, mPureColorPaletteSpec);
-        mColorScheme = isNightMode() ? mDarkColorScheme : mLightColorScheme;
+        // Get the resource values from the existing UI Style package
+        Resources uiStyleResources = mContext.getResources();
+        String uiStylePackage = resolveUIStylePackage();
+        if (uiStylePackage != null) {
+            try {
+                uiStyleResources = mContext.createPackageContext(
+                        uiStylePackage, 0 /* flags */).getResources();
+            } catch (NameNotFoundException | SecurityException e) {
+                Log.w(TAG, "UI_STYLE overlay package not found: " + uiStylePackage, e);
+                uiStylePackage = null;
+            }
+        }
+        if (uiStylePackage == null) {
+            uiStylePackage = "android";
+            uiStyleResources = mContext.getResources();
+        }
+        mAppliedUIStylePackage = "android".equals(uiStylePackage) ? null : uiStylePackage;
+        // Using the PURE_COLOR palette spec but to treat UI_STYLE seeds
+        PureColorPaletteSpec baseSpec = mPureColorPaletteSpec != null
+                ? mPureColorPaletteSpec : PureColorPaletteSpec.fromSeed(color);
+        UIStyleSpec uiStyleSpec = UIStyleSpecResolver.INSTANCE.resolve(
+                uiStyleResources, uiStylePackage);
+        PureColorPaletteSpec definedDarkSpec = UIStyleSpecResolver.INSTANCE.injectNeutralSeed(
+                uiStyleResources, uiStylePackage, baseSpec, true);
+        PureColorPaletteSpec definedLightSpec = UIStyleSpecResolver.INSTANCE.injectNeutralSeed(
+                uiStyleResources, uiStylePackage, baseSpec, false);
+        int uiStyleContrastLevel = UIStyleSpecResolver.INSTANCE.resolveContrastLevel(
+                uiStyleResources, uiStylePackage);
+        double uiStyleContrast = uiStyleContrastLevel == 0
+                ? mContrast : (uiStyleContrastLevel - 3) * 0.5;
+        final int uiStyleSurfaceAlpha = UIStyleSpecResolver.INSTANCE.resolveSurfaceAlpha(
+                uiStyleResources, uiStylePackage);
+        final boolean hasUIStyleTransparency = uiStyleSurfaceAlpha < 255
+                && mAppliedUIStylePackage != null;
+        double pureColorContrast = mThemeStyle == ThemeStyle.PURE_COLOR ? uiStyleContrast : mContrast;
+        mUIStyleSurfaces = definedDarkSpec.pureColorNeutralAnchorArgb != 0
+                || definedLightSpec.pureColorNeutralAnchorArgb != 0;
+        mUIStyleHasColors = mUIStyleSurfaces || hasUIStyleTransparency;
 
+        PureColorPaletteSpec accentDarkSpec =
+                mThemeStyle == ThemeStyle.PURE_COLOR ? definedDarkSpec : null;
+        PureColorPaletteSpec accentLightSpec =
+                mThemeStyle == ThemeStyle.PURE_COLOR ? definedLightSpec : null;
+
+        mDarkColorScheme = new ColorScheme(color, true /* isDark */, mThemeStyle,
+                pureColorContrast, accentDarkSpec);
+        mLightColorScheme = new ColorScheme(color, false /* isDark */, mThemeStyle,
+                pureColorContrast, accentLightSpec);
+        mColorScheme = isNightMode() ? mDarkColorScheme : mLightColorScheme;
         mAccentOverlay = newFabricatedOverlay("accent");
         assignColorsToOverlay(mAccentOverlay, DynamicColors.getAllAccentPalette());
 
@@ -721,13 +799,90 @@ public class ThemeOverlayController implements CoreStartable, Dumpable {
         // Custom Colors
         assignColorsToOverlay(mDynamicOverlay, DynamicColors.getCustomColorsMapped());
 
+        ColorScheme surfaceLightScheme = null;
+        ColorScheme surfaceDarkScheme = null;
+
         if (mThemeStyle == ThemeStyle.PURE_COLOR) {
             mShishufiedColorsOverlay = newFabricatedOverlay("shishufied_colors");
             assignColorsToOverlay(mShishufiedColorsOverlay,
-                    DynamicColors.getPureColorPinnedRolesMapped());
+                    DynamicColors.getPureColorPinnedRolesMapped(mUIStyleSurfaces));
+            if (definedLightSpec.pureColorNeutralAnchorArgb != 0) {
+                surfaceLightScheme = mLightColorScheme;
+            }
+            if (definedDarkSpec.pureColorNeutralAnchorArgb != 0) {
+                surfaceDarkScheme = mDarkColorScheme;
+            }
+        } else if (mUIStyleSurfaces) {
+            boolean lightSurfaces = definedLightSpec.pureColorNeutralAnchorArgb != 0;
+            boolean darkSurfaces = definedDarkSpec.pureColorNeutralAnchorArgb != 0;
+            surfaceLightScheme = lightSurfaces
+                    ? new ColorScheme(color, false /* isDark */, ThemeStyle.PURE_COLOR,
+                            uiStyleContrast, definedLightSpec)
+                    : null;
+            surfaceDarkScheme = darkSurfaces
+                    ? new ColorScheme(color, true /* isDark */, ThemeStyle.PURE_COLOR,
+                            uiStyleContrast, definedDarkSpec)
+                    : null;
+            mShishufiedColorsOverlay = newFabricatedOverlay("shishufied_colors");
+            assignUIStyleSurfacesToOverlay(mShishufiedColorsOverlay,
+                    DynamicColors.getUIStyleSurfaceRolesMapped(),
+                    surfaceLightScheme, lightSurfaces, surfaceDarkScheme, darkSurfaces);
+        } else if (hasUIStyleTransparency) {
+            // Transparency-only UI style resources are generated here:
+            // The overlay for the uistyle_transparent_background_* resources
+            // are being genereated here.
+            mShishufiedColorsOverlay = newFabricatedOverlay("shishufied_colors");
         } else {
             mShishufiedColorsOverlay = null;
+            mUIStyleSurfaces = false;
+            mUIStyleHasColors = false;
         }
+        if (mShishufiedColorsOverlay != null) {
+            final UIStyleColorProfile profile = uiStyleSpec.getUiStyleColorProfile();
+            final boolean applyAlphaInLight = profile.usesUIStyleIn(false)
+                    || (profile == UIStyleColorProfile.DISABLED && hasUIStyleTransparency);
+            final boolean applyAlphaInDark = profile.usesUIStyleIn(true)
+                    || (profile == UIStyleColorProfile.DISABLED && hasUIStyleTransparency);
+            final int lightAlpha = applyAlphaInLight ? uiStyleSurfaceAlpha : 255;
+            final int darkAlpha = applyAlphaInDark ? uiStyleSurfaceAlpha : 255;
+            // Reminder: Declare this on the UI_STYLE overlay to use colored
+            // surfaces with transparency.
+            final int useSeedId = uiStyleResources.getIdentifier(
+                    "uistyle_use_accent_color_for_neutrals", "bool", uiStylePackage);
+            final boolean useSeed = mThemeStyle == ThemeStyle.PURE_COLOR && useSeedId != 0
+                    && uiStyleResources.getBoolean(useSeedId);
+            final int uiStyleLightSurface = useSeed
+                    ? expressiveSurface(mLightColorScheme, false, pureColorContrast)
+                    : surfaceLightScheme != null
+                    ? ((SchemePureColor) surfaceLightScheme.getMaterialScheme())
+                            .surfaceArgbFor("surface")
+                    : mLightColorScheme.getMaterialScheme().getSurface();
+            final int uiStyleDarkSurface = useSeed
+                    ? expressiveSurface(mDarkColorScheme, true, pureColorContrast)
+                    : surfaceDarkScheme != null
+                    ? ((SchemePureColor) surfaceDarkScheme.getMaterialScheme())
+                            .surfaceArgbFor("surface")
+                    : mDarkColorScheme.getMaterialScheme().getSurface();
+
+            mShishufiedColorsOverlay.setResourceValue(
+                    "android:color/uistyle_transparent_background_light",
+                    TYPE_INT_COLOR_ARGB8,
+                    ColorUtils.setAlphaComponent(uiStyleLightSurface, lightAlpha),
+                    null);
+            mShishufiedColorsOverlay.setResourceValue(
+                    "android:color/uistyle_transparent_background_dark",
+                    TYPE_INT_COLOR_ARGB8,
+                    ColorUtils.setAlphaComponent(uiStyleDarkSurface, darkAlpha),
+                    null);
+        }
+    }
+
+    /** Expressive background built from the accent that BOALS uses in that mode. */
+    private int expressiveSurface(ColorScheme pureColorScheme, boolean isDark, double contrast) {
+        int seed = ((SchemePureColor) pureColorScheme.getMaterialScheme()).pureColorAccentArgb();
+        if (seed == 0) seed = mPureColorPaletteSpec.pureColorAccentSeedArgb;
+        return new ColorScheme(seed, isDark, ThemeStyle.EXPRESSIVE, contrast)
+                .getMaterialScheme().getSurface();
     }
 
     private void assignColorsToOverlay(FabricatedOverlay overlay,
@@ -743,11 +898,39 @@ public class ThemeOverlayController implements CoreStartable, Dumpable {
     }
 
     /**
+     * Writes surface roles only for the UI modes where UI_STYLE is active. The other mode keeps the
+     * surfaces generated by the fallback monochromatic seed.
+     */
+    private void assignUIStyleSurfacesToOverlay(FabricatedOverlay overlay,
+            List<Pair<String, DynamicColor>> colors,
+            ColorScheme lightScheme, boolean lightSurfaces,
+            ColorScheme darkScheme, boolean darkSurfaces) {
+        colors.forEach(p -> {
+            String prefix = "android:color/system_" + p.first;
+
+            if (lightSurfaces) {
+                overlay.setResourceValue(prefix + "_light", TYPE_INT_COLOR_ARGB8,
+                        p.second.getArgb(lightScheme.getMaterialScheme()), null);
+            }
+            if (darkSurfaces) {
+                overlay.setResourceValue(prefix + "_dark", TYPE_INT_COLOR_ARGB8,
+                        p.second.getArgb(darkScheme.getMaterialScheme()), null);
+            }
+        });
+    }
+
+    /**
      * Checks if the color scheme in mColorScheme matches the current system palettes.
      *
      * @param managedProfiles List of managed profiles for this user.
      */
     private boolean colorSchemeIsApplied(Set<UserHandle> managedProfiles) {
+        if (mColorScheme == null) {
+            return false;
+        }
+        if (!Objects.equals(mAppliedUIStylePackage, resolveUIStylePackage())) {
+            return false;
+        }
         final ArraySet<UserHandle> allProfiles = new ArraySet<>(managedProfiles);
         allProfiles.add(UserHandle.SYSTEM);
         for (UserHandle userHandle : allProfiles) {
@@ -807,7 +990,7 @@ public class ThemeOverlayController implements CoreStartable, Dumpable {
             }
         }
 
-        if (mThemeStyle != ThemeStyle.PURE_COLOR) {
+        if (mThemeStyle != ThemeStyle.PURE_COLOR && !mUIStyleHasColors) {
             categoryToPackage.remove(OVERLAY_CATEGORY_SHISHUFIED_COLORS);
         }
 
@@ -856,6 +1039,11 @@ public class ThemeOverlayController implements CoreStartable, Dumpable {
                 && mDynamicOverlay != null) {
             categoryToPackage.put(OVERLAY_CATEGORY_DYNAMIC_COLOR, mDynamicOverlay.getIdentifier());
         }
+        if (mShishufiedColorsOverlay != null
+                && !categoryToPackage.containsKey(OVERLAY_CATEGORY_SHISHUFIED_COLORS)) {
+            categoryToPackage.put(OVERLAY_CATEGORY_SHISHUFIED_COLORS,
+                    mShishufiedColorsOverlay.getIdentifier());
+        }
 
         Set<UserHandle> managedProfiles = new HashSet<>();
         for (UserInfo userInfo : mUserManager.getEnabledProfiles(currentUser)) {
@@ -886,7 +1074,7 @@ public class ThemeOverlayController implements CoreStartable, Dumpable {
 
         if (mNeedsOverlayCreation) {
             mNeedsOverlayCreation = false;
-            fOverlays = mThemeStyle == ThemeStyle.PURE_COLOR
+            fOverlays = (mThemeStyle == ThemeStyle.PURE_COLOR || mUIStyleHasColors)
                     ? new FabricatedOverlay[]{mAccentOverlay, mNeutralOverlay,
                             mDynamicOverlay, mShishufiedColorsOverlay}
                     : new FabricatedOverlay[]{
@@ -1030,5 +1218,8 @@ public class ThemeOverlayController implements CoreStartable, Dumpable {
         pw.println("mAcceptColorEvents=" + mAcceptColorEvents);
         pw.println("mDeferredThemeEvaluation=" + mDeferredThemeEvaluation);
         pw.println("mThemeStyle=" + mThemeStyle);
+        pw.println("mPureColorPaletteSpec=" + mPureColorPaletteSpec);
+        pw.println("mUIStyleSurfaces=" + mUIStyleSurfaces);
+        pw.println("mAppliedUIStylePackage=" + mAppliedUIStylePackage);
     }
 }

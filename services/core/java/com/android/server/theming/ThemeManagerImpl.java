@@ -161,7 +161,8 @@ public class ThemeManagerImpl implements ThemeManagerInternal, ThemeEventDispatc
             newLightScheme = newDarkScheme;
         }
 
-        return mOverlayHelper.createDynamicOverlay(newLightScheme, newDarkScheme, userId)
+        return mOverlayHelper.createDynamicOverlay(newLightScheme, newDarkScheme, userId,
+                        mContext.getResources())
                 .getInternal();
     }
 

@@ -452,6 +452,7 @@ public class ThemeStateManager {
 
         mThemeOverlayHelper.applyCurrentStateOverlays(
                 /*statePair     */ effectiveSnapshot,
+                /*resources     */ mContext.getResources(),
                 /*applyToSystem */ effectiveSnapshot.userId() == currentUserId,
                 /*shouldRegister*/ shouldRegister);
 
