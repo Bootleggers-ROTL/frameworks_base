@@ -29,4 +29,14 @@
   <java-symbol type="color" name="pure_color_accent" />
   <java-symbol type="color" name="pure_color_tertiary" />
   <java-symbol type="integer" name="pure_color_tertiary_hue_delta" />
+
+  <!-- UI Style theming -->
+  <java-symbol type="color" name="uistyle_color_light" />
+  <java-symbol type="color" name="uistyle_color_dark" />
+  <java-symbol type="color" name="uistyle_transparent_background_light" />
+  <java-symbol type="color" name="uistyle_transparent_background_dark" />
+  <java-symbol type="color" name="uistyle_transparent_background" />
+  <java-symbol type="integer" name="uistyle_color_profile" />
+  <java-symbol type="integer" name="uistyle_contrast_level" />
+  <java-symbol type="integer" name="uistyle_surface_alpha" />
 </resources>

@@ -33,15 +33,15 @@ class PureColorSpecResolver(private val pureColorSettingsReader: PureColorSettin
             pureColorSettingsReader.preset()
         else null
 
+        val defaultAccent = hex(pureColorResources.getColor(
+            com.android.internal.R.color.pure_color_accent, null))
         val pureColorSeedLight = when (pureColorAccentSource) {
             PureColorAccentSource.USER_COLOR ->
-                pureColorSettingsReader.userColor()
-                    ?: hex(pureColorResources.getColor(
-                            com.android.internal.R.color.pure_color_accent, null))
+                pureColorSettingsReader.userColor()?.takeIf { argbOrNull(it) != null }
+                    ?: defaultAccent
             PureColorAccentSource.PURE_COLOR_BUNDLE ->
-                preset?.pureColorAccent
-                    ?: hex(pureColorResources.getColor(
-                            com.android.internal.R.color.pure_color_accent, null))
+                preset?.pureColorAccent?.takeIf { argbOrNull(it) != null }
+                    ?: defaultAccent
             PureColorAccentSource.WALLPAPER -> hex(wallpaperSeedColor)
         }
         val pureColorPurity = PureColorPurity.parse(
@@ -51,8 +51,8 @@ class PureColorSpecResolver(private val pureColorSettingsReader: PureColorSettin
             pureColorSettingsReader.userTertiaryPurity() ?: preset?.pureColorTertiaryPurity)
 
 
-        val pureColorTertiaryDerived = pureColorSettingsReader.userTertiaryColor()
-            ?: preset?.pureColorTertiary
+        val pureColorTertiaryDerived = pureColorSettingsReader.userTertiaryColor()?.takeIf { argbOrNull(it) != null }
+            ?: preset?.pureColorTertiary?.takeIf { argbOrNull(it) != null }
             ?: derivePureColorTertiary(
                 pureColorSeedLight,
                 pureColorResources.getInteger(

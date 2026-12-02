@@ -2,9 +2,15 @@ package com.android.systemui.theme.shishufied
 
 import com.google.ux.material.libmonet.hct.Hct
 
-fun argb(hexColor: String): Int {
+fun argbOrNull(hexColor: String?): Int? {
+    if (hexColor.isNullOrBlank() || hexColor == "null") return null
     val normalized = if (hexColor.startsWith("#")) hexColor else "#$hexColor"
-    return android.graphics.Color.parseColor(normalized)
+    return runCatching { android.graphics.Color.parseColor(normalized) }.getOrNull()
+}
+
+fun argb(hexColor: String): Int {
+    return argbOrNull(hexColor)
+        ?: throw IllegalArgumentException("Invalid PURE_COLOR color: $hexColor")
 }
 
 fun hex(argbColor: Int): String =

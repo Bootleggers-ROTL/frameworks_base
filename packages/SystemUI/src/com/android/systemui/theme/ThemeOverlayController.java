@@ -28,6 +28,7 @@ import static com.android.systemui.theme.ThemeOverlayApplier.COLOR_SOURCE_PRESET
 import static com.android.systemui.theme.ThemeOverlayApplier.OVERLAY_CATEGORY_ACCENT_COLOR;
 import static com.android.systemui.theme.ThemeOverlayApplier.OVERLAY_CATEGORY_DYNAMIC_COLOR;
 import static com.android.systemui.theme.ThemeOverlayApplier.OVERLAY_CATEGORY_SHISHUFIED_COLORS;
+import static com.android.systemui.theme.ThemeOverlayApplier.OVERLAY_CATEGORY_UI_STYLE_ANDROID;
 import static com.android.systemui.theme.ThemeOverlayApplier.OVERLAY_CATEGORY_SYSTEM_PALETTE;
 import static com.android.systemui.theme.ThemeOverlayApplier.OVERLAY_CATEGORY_THEME_STYLE;
 import static com.android.systemui.theme.ThemeOverlayApplier.OVERLAY_COLOR_BOTH;
@@ -46,6 +47,7 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.om.FabricatedOverlay;
 import android.content.om.OverlayIdentifier;
+import android.content.pm.PackageManager.NameNotFoundException;
 import android.content.pm.UserInfo;
 import android.content.res.Configuration;
 import android.content.res.Resources;
@@ -68,6 +70,7 @@ import android.util.SparseIntArray;
 import androidx.annotation.NonNull;
 import androidx.annotation.VisibleForTesting;
 
+import com.android.internal.graphics.ColorUtils;
 import com.android.systemui.CoreStartable;
 import com.android.systemui.Dumpable;
 import com.android.systemui.broadcast.BroadcastDispatcher;
@@ -83,9 +86,13 @@ import com.android.systemui.keyguard.domain.interactor.KeyguardTransitionInterac
 import com.android.systemui.keyguard.shared.model.KeyguardState;
 import com.android.systemui.monet.ColorScheme;
 import com.android.systemui.monet.DynamicColors;
+import com.android.systemui.monet.SchemePureColor;
 import com.android.systemui.monet.PureColorPaletteSpec;
 import com.android.systemui.theme.shishufied.PureColorSettingsReader;
 import com.android.systemui.theme.shishufied.PureColorSpecResolver;
+import com.android.systemui.theme.shishufied.UIStyleColorProfile;
+import com.android.systemui.theme.shishufied.UIStyleSpec;
+import com.android.systemui.theme.shishufied.UIStyleSpecResolver;
 import com.android.systemui.settings.UserTracker;
 import com.android.systemui.statusbar.policy.DeviceProvisionedController;
 import com.android.systemui.statusbar.policy.DeviceProvisionedController.DeviceProvisionedListener;
@@ -176,6 +183,9 @@ public class ThemeOverlayController implements CoreStartable, Dumpable {
     private PureColorPaletteSpec mPureColorPaletteSpec;
     private PureColorSpecResolver mPureColorSpecResolver;
     private FabricatedOverlay mShishufiedColorsOverlay;
+    private boolean mUIStyleSurfaces;
+    private boolean mUIStyleHasTokens;
+    private String mAppliedUIStylePackage;
     // If wallpaper color event will be accepted and change the UI colors.
     private boolean mAcceptColorEvents = true;
     // If non-null (per user), colors that were sent to the framework, and processing was deferred
@@ -651,7 +661,7 @@ public class ThemeOverlayController implements CoreStartable, Dumpable {
             mainColor = getNeutralColor(currentColors);
         }
 
-        if (mMainWallpaperColor == mainColor && !forceReload) {
+        if (mMainWallpaperColor == mainColor && !forceReload && mColorScheme != null) {
             return;
         }
         mMainWallpaperColor = mainColor;
@@ -697,16 +707,91 @@ public class ThemeOverlayController implements CoreStartable, Dumpable {
         return usercontext.getSystemService(UserManager.class).isPrivateProfile();
     }
 
+    /**
+     * Devuelve el paquete RRO de ESTAILO elegido en {@code theme_customization_overlay_packages},
+     * o {@code null} si no hay ninguno.
+     */
+    private String resolveUIStylePackage() {
+        final String overlayPackageJson = mSecureSettings.getStringForUser(
+                Settings.Secure.THEME_CUSTOMIZATION_OVERLAY_PACKAGES,
+                mUserTracker.getUserId());
+        if (TextUtils.isEmpty(overlayPackageJson)) {
+            return null;
+        }
+        try {
+            final String identifier = new JSONObject(overlayPackageJson)
+                    .optString(OVERLAY_CATEGORY_UI_STYLE_ANDROID, "");
+            if (TextUtils.isEmpty(identifier)) {
+                return null;
+            }
+            // Mismo parser que updateThemeOverlays: el valor puede traer ":overlayName".
+            final String packageName = OverlayIdentifier.fromString(identifier).getPackageName();
+            return TextUtils.isEmpty(packageName) ? null : packageName;
+        } catch (JSONException e) {
+            Log.i(TAG, "Failed to parse THEME_CUSTOMIZATION_OVERLAY_PACKAGES.", e);
+            return null;
+        }
+    }
+
     private void createOverlays(int color) {
         mPureColorPaletteSpec = mThemeStyle == ThemeStyle.PURE_COLOR
                 ? mPureColorSpecResolver.resolve(mContext.getResources(), color)
                 : null;
-        mDarkColorScheme = new ColorScheme(color, true /* isDark */, mThemeStyle,
-                mContrast, mPureColorPaletteSpec);
-        mLightColorScheme = new ColorScheme(color, false /* isDark */, mThemeStyle,
-                mContrast, mPureColorPaletteSpec);
-        mColorScheme = isNightMode() ? mDarkColorScheme : mLightColorScheme;
+        // El RRO de ESTAILO se habilita en updateThemeOverlays(), que corre despues de este
+        // metodo: leer los valores desde getResources() devolveria los del estilo anterior (o el
+        // perfil DISABLED por defecto) y el estilo se aplicaria un ciclo tarde. Leyendo el APK del
+        // RRO seleccionado, el estilo entra en la misma escritura del picker.
+        Resources uiStyleResources = mContext.getResources();
+        String uiStylePackage = resolveUIStylePackage();
+        if (uiStylePackage != null) {
+            try {
+                uiStyleResources = mContext.createPackageContext(
+                        uiStylePackage, 0 /* flags */).getResources();
+            } catch (NameNotFoundException | SecurityException e) {
+                Log.w(TAG, "UI_STYLE overlay package not found: " + uiStylePackage, e);
+                uiStylePackage = null;
+            }
+        }
+        if (uiStylePackage == null) {
+            uiStylePackage = "android";
+            uiStyleResources = mContext.getResources();
+        }
+        mAppliedUIStylePackage = "android".equals(uiStylePackage) ? null : uiStylePackage;
+        // ESTAILO resolves its neutral seed independently of the Monet style. BOALS uses the
+        // resulting spec as its accent source; any other style only takes the surfaces.
+        PureColorPaletteSpec baseSpec = mPureColorPaletteSpec != null
+                ? mPureColorPaletteSpec : PureColorPaletteSpec.fromSeed(color);
+        UIStyleSpec uiStyleSpec = UIStyleSpecResolver.INSTANCE.resolve(
+                uiStyleResources, uiStylePackage);
+        PureColorPaletteSpec definedDarkSpec = UIStyleSpecResolver.INSTANCE.injectNeutralSeed(
+                uiStyleResources, uiStylePackage, baseSpec, true);
+        PureColorPaletteSpec definedLightSpec = UIStyleSpecResolver.INSTANCE.injectNeutralSeed(
+                uiStyleResources, uiStylePackage, baseSpec, false);
+        int uiStyleContrastLevel = UIStyleSpecResolver.INSTANCE.resolveContrastLevel(
+                uiStyleResources, uiStylePackage);
+        double uiStyleContrast = uiStyleContrastLevel == 0
+                ? mContrast : (uiStyleContrastLevel - 3) * 0.5;
+        final int uiStyleSurfaceAlpha = UIStyleSpecResolver.INSTANCE.resolveSurfaceAlpha(
+                uiStyleResources, uiStylePackage);
+        final boolean hasUIStyleTransparency = uiStyleSurfaceAlpha < 255
+                && mAppliedUIStylePackage != null;
+        // BOALS keeps using the ESTAILO contrast for the whole scheme. Any other Monet style
+        // keeps its own contrast for the accent; ESTAILO contrast only shapes the surfaces.
+        double pureColorContrast = mThemeStyle == ThemeStyle.PURE_COLOR ? uiStyleContrast : mContrast;
+        mUIStyleSurfaces = definedDarkSpec.pureColorNeutralAnchorArgb != 0
+                || definedLightSpec.pureColorNeutralAnchorArgb != 0;
+        mUIStyleHasTokens = mUIStyleSurfaces || hasUIStyleTransparency;
 
+        PureColorPaletteSpec accentDarkSpec =
+                mThemeStyle == ThemeStyle.PURE_COLOR ? definedDarkSpec : null;
+        PureColorPaletteSpec accentLightSpec =
+                mThemeStyle == ThemeStyle.PURE_COLOR ? definedLightSpec : null;
+
+        mDarkColorScheme = new ColorScheme(color, true /* isDark */, mThemeStyle,
+                pureColorContrast, accentDarkSpec);
+        mLightColorScheme = new ColorScheme(color, false /* isDark */, mThemeStyle,
+                pureColorContrast, accentLightSpec);
+        mColorScheme = isNightMode() ? mDarkColorScheme : mLightColorScheme;
         mAccentOverlay = newFabricatedOverlay("accent");
         assignColorsToOverlay(mAccentOverlay, DynamicColors.getAllAccentPalette());
 
@@ -721,14 +806,79 @@ public class ThemeOverlayController implements CoreStartable, Dumpable {
         // Custom Colors
         assignColorsToOverlay(mDynamicOverlay, DynamicColors.getCustomColorsMapped());
 
+        ColorScheme surfaceLightScheme = null;
+        ColorScheme surfaceDarkScheme = null;
+
         if (mThemeStyle == ThemeStyle.PURE_COLOR) {
             mShishufiedColorsOverlay = newFabricatedOverlay("shishufied_colors");
             assignColorsToOverlay(mShishufiedColorsOverlay,
-                    DynamicColors.getPureColorPinnedRolesMapped());
+                    DynamicColors.getPureColorPinnedRolesMapped(mUIStyleSurfaces));
+            if (definedLightSpec.pureColorNeutralAnchorArgb != 0) {
+                surfaceLightScheme = mLightColorScheme;
+            }
+            if (definedDarkSpec.pureColorNeutralAnchorArgb != 0) {
+                surfaceDarkScheme = mDarkColorScheme;
+            }
+        } else if (mUIStyleSurfaces) {
+            // The selected Monet style keeps generating the accent; ESTAILO only replaces the
+            // surfaces. Surface roles are evaluated with a BOALS scheme built from the neutral,
+            // and only for the modes where ESTAILO is active.
+            boolean lightSurfaces = definedLightSpec.pureColorNeutralAnchorArgb != 0;
+            boolean darkSurfaces = definedDarkSpec.pureColorNeutralAnchorArgb != 0;
+            surfaceLightScheme = lightSurfaces
+                    ? new ColorScheme(color, false /* isDark */, ThemeStyle.PURE_COLOR,
+                            uiStyleContrast, definedLightSpec)
+                    : null;
+            surfaceDarkScheme = darkSurfaces
+                    ? new ColorScheme(color, true /* isDark */, ThemeStyle.PURE_COLOR,
+                            uiStyleContrast, definedDarkSpec)
+                    : null;
+            mShishufiedColorsOverlay = newFabricatedOverlay("shishufied_colors");
+            assignUIStyleSurfacesToOverlay(mShishufiedColorsOverlay,
+                    DynamicColors.getUIStyleSurfaceRolesMapped(),
+                    surfaceLightScheme, lightSurfaces, surfaceDarkScheme, darkSurfaces);
+        } else if (hasUIStyleTransparency) {
+            // Transparency-only UI style on a non-BOALS Monet style: no surface roles to
+            // override, but the overlay must exist to carry uistyle_transparent_background_*.
+            // The alpha tokens are written below. mUIStyleHasTokens is already true here.
+            mShishufiedColorsOverlay = newFabricatedOverlay("shishufied_colors");
         } else {
             mShishufiedColorsOverlay = null;
+            mUIStyleSurfaces = false;
+            mUIStyleHasTokens = false;
+        }
+        if (mShishufiedColorsOverlay != null) {
+            // ESTAILO: fondo translúcido dinámico generado en mitheme_tokens para que no sea
+            // sobrescrito por ThemeService (dynamic_color) y respete el perfil claro/oscuro.
+            final UIStyleColorProfile profile = uiStyleSpec.getUiStyleColorProfile();
+            final boolean applyAlphaInLight = profile.usesUIStyleIn(false)
+                    || (profile == UIStyleColorProfile.DISABLED && hasUIStyleTransparency);
+            final boolean applyAlphaInDark = profile.usesUIStyleIn(true)
+                    || (profile == UIStyleColorProfile.DISABLED && hasUIStyleTransparency);
+            final int lightAlpha = applyAlphaInLight ? uiStyleSurfaceAlpha : 255;
+            final int darkAlpha = applyAlphaInDark ? uiStyleSurfaceAlpha : 255;
+            final int uiStyleLightSurface = surfaceLightScheme != null
+                    ? ((SchemePureColor) surfaceLightScheme.getMaterialScheme())
+                            .surfaceArgbFor("surface")
+                    : mLightColorScheme.getMaterialScheme().getSurface();
+            final int uiStyleDarkSurface = surfaceDarkScheme != null
+                    ? ((SchemePureColor) surfaceDarkScheme.getMaterialScheme())
+                            .surfaceArgbFor("surface")
+                    : mDarkColorScheme.getMaterialScheme().getSurface();
+
+            mShishufiedColorsOverlay.setResourceValue(
+                    "android:color/uistyle_transparent_background_light",
+                    TYPE_INT_COLOR_ARGB8,
+                    ColorUtils.setAlphaComponent(uiStyleLightSurface, lightAlpha),
+                    null);
+            mShishufiedColorsOverlay.setResourceValue(
+                    "android:color/uistyle_transparent_background_dark",
+                    TYPE_INT_COLOR_ARGB8,
+                    ColorUtils.setAlphaComponent(uiStyleDarkSurface, darkAlpha),
+                    null);
         }
     }
+
 
     private void assignColorsToOverlay(FabricatedOverlay overlay,
             List<Pair<String, DynamicColor>> colors) {
@@ -743,11 +893,39 @@ public class ThemeOverlayController implements CoreStartable, Dumpable {
     }
 
     /**
+     * Writes surface roles only for the UI modes where ESTAILO is active. The other mode keeps the
+     * surfaces generated by the selected Monet style.
+     */
+    private void assignUIStyleSurfacesToOverlay(FabricatedOverlay overlay,
+            List<Pair<String, DynamicColor>> colors,
+            ColorScheme lightScheme, boolean lightSurfaces,
+            ColorScheme darkScheme, boolean darkSurfaces) {
+        colors.forEach(p -> {
+            String prefix = "android:color/system_" + p.first;
+
+            if (lightSurfaces) {
+                overlay.setResourceValue(prefix + "_light", TYPE_INT_COLOR_ARGB8,
+                        p.second.getArgb(lightScheme.getMaterialScheme()), null);
+            }
+            if (darkSurfaces) {
+                overlay.setResourceValue(prefix + "_dark", TYPE_INT_COLOR_ARGB8,
+                        p.second.getArgb(darkScheme.getMaterialScheme()), null);
+            }
+        });
+    }
+
+    /**
      * Checks if the color scheme in mColorScheme matches the current system palettes.
      *
      * @param managedProfiles List of managed profiles for this user.
      */
     private boolean colorSchemeIsApplied(Set<UserHandle> managedProfiles) {
+        if (mColorScheme == null) {
+            return false; // Fuerza crear overlays; aún no hay scheme que comparar.
+        }
+        if (!Objects.equals(mAppliedUIStylePackage, resolveUIStylePackage())) {
+            return false; // El paquete ESTAILO cambió (p. ej. cambio de usuario); recrear tokens.
+        }
         final ArraySet<UserHandle> allProfiles = new ArraySet<>(managedProfiles);
         allProfiles.add(UserHandle.SYSTEM);
         for (UserHandle userHandle : allProfiles) {
@@ -807,7 +985,7 @@ public class ThemeOverlayController implements CoreStartable, Dumpable {
             }
         }
 
-        if (mThemeStyle != ThemeStyle.PURE_COLOR) {
+        if (mThemeStyle != ThemeStyle.PURE_COLOR && !mUIStyleHasTokens) {
             categoryToPackage.remove(OVERLAY_CATEGORY_SHISHUFIED_COLORS);
         }
 
@@ -856,6 +1034,14 @@ public class ThemeOverlayController implements CoreStartable, Dumpable {
                 && mDynamicOverlay != null) {
             categoryToPackage.put(OVERLAY_CATEGORY_DYNAMIC_COLOR, mDynamicOverlay.getIdentifier());
         }
+        if (mShishufiedColorsOverlay != null
+                && !categoryToPackage.containsKey(OVERLAY_CATEGORY_SHISHUFIED_COLORS)) {
+            // A non-BOALS Monet style reaches SystemUI through the theme service, which does not
+            // know about the ESTAILO token overlay. Register the fabricated overlay here so its
+            // surface roles are enabled even though the picker settings have no category for it.
+            categoryToPackage.put(OVERLAY_CATEGORY_SHISHUFIED_COLORS,
+                    mShishufiedColorsOverlay.getIdentifier());
+        }
 
         Set<UserHandle> managedProfiles = new HashSet<>();
         for (UserInfo userInfo : mUserManager.getEnabledProfiles(currentUser)) {
@@ -886,7 +1072,7 @@ public class ThemeOverlayController implements CoreStartable, Dumpable {
 
         if (mNeedsOverlayCreation) {
             mNeedsOverlayCreation = false;
-            fOverlays = mThemeStyle == ThemeStyle.PURE_COLOR
+            fOverlays = (mThemeStyle == ThemeStyle.PURE_COLOR || mUIStyleHasTokens)
                     ? new FabricatedOverlay[]{mAccentOverlay, mNeutralOverlay,
                             mDynamicOverlay, mShishufiedColorsOverlay}
                     : new FabricatedOverlay[]{
@@ -1030,5 +1216,8 @@ public class ThemeOverlayController implements CoreStartable, Dumpable {
         pw.println("mAcceptColorEvents=" + mAcceptColorEvents);
         pw.println("mDeferredThemeEvaluation=" + mDeferredThemeEvaluation);
         pw.println("mThemeStyle=" + mThemeStyle);
+        pw.println("mPureColorPaletteSpec=" + mPureColorPaletteSpec);
+        pw.println("mUIStyleSurfaces=" + mUIStyleSurfaces);
+        pw.println("mAppliedUIStylePackage=" + mAppliedUIStylePackage);
     }
 }

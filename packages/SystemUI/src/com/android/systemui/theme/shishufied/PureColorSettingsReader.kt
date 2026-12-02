@@ -5,8 +5,10 @@ import org.json.JSONObject
 class PureColorSettingsReader(private val readJson: () -> String?) {
 
     private fun pureColorKey(name: String): String? = try {
-        JSONObject(readJson() ?: "{}").optString(
-            "android.theme.customization.$name", null)
+        val json = JSONObject(readJson() ?: "{}")
+        val fullKey = "android.theme.customization.$name"
+        if (json.isNull(fullKey)) null
+        else json.optString(fullKey, "").takeIf { it.isNotEmpty() && it != "null" }
     } catch (e: Exception) {
         null
     }

@@ -28,8 +28,8 @@ import android.os.UserHandle;
 import android.util.Pair;
 import android.util.Slog;
 
-import com.android.internal.R;
 import com.android.internal.annotations.VisibleForTesting;
+import com.android.internal.R;
 import com.android.server.LocalServices;
 import com.android.server.om.OverlayManagerInternal;
 import com.android.systemui.monet.ColorScheme;
@@ -37,6 +37,7 @@ import com.android.systemui.monet.DynamicColors;
 
 import com.google.ux.material.libmonet.dynamiccolor.DynamicColor;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
@@ -55,6 +56,10 @@ public class ThemeOverlayHelper {
     private static final String ANDROID_PACKAGE = "android";
 
     private static final String OVERLAY_NAME_DYNAMIC = "dynamic";
+    private static final String SYSUI_PACKAGE = "com.android.systemui";
+    private static final String OVERLAY_NAME_SHISHUFIED_COLORS = "shishufied_colors";
+    private static final String OVERLAY_CATEGORY_UI_STYLE_ANDROID =
+            "android.theme.customization.ui_style.android";
 
     private final OverlayManagerInternal mOverlayManager;
 
@@ -72,8 +77,14 @@ public class ThemeOverlayHelper {
     @VisibleForTesting(visibility = VisibleForTesting.Visibility.PACKAGE)
     public void applyCurrentStateOverlays(ThemeStatePair.OverlaySnapshot snapshot,
             boolean applyToSystem, boolean shouldRegister) throws CancellationException {
+        applyCurrentStateOverlays(snapshot, null, applyToSystem, shouldRegister);
+    }
+
+    public void applyCurrentStateOverlays(ThemeStatePair.OverlaySnapshot snapshot,
+            Resources resources, boolean applyToSystem, boolean shouldRegister)
+            throws CancellationException {
         if (shouldRegister || areOverlaysMissing(snapshot.userId())) {
-            registerAndEnableOverlays(snapshot, applyToSystem);
+            registerAndEnableOverlays(snapshot, resources, applyToSystem);
         } else if (applyToSystem) {
             enableOverlaysOnly(snapshot);
         }
@@ -210,10 +221,10 @@ public class ThemeOverlayHelper {
      * The "Heavy" path: Creates, Registers, and Enables overlays.
      */
     private void registerAndEnableOverlays(ThemeStatePair.OverlaySnapshot snapshot,
-            boolean applyToSystem) {
+            Resources resources, boolean applyToSystem) {
         final int userId = snapshot.userId();
         final FabricatedOverlay overlay = createDynamicOverlay(snapshot.lightScheme(),
-                snapshot.darkScheme(), userId);
+                snapshot.darkScheme(), userId, resources);
 
         Slog.d(TAG, "Registering and Enabling overlay " + OVERLAY_NAME_DYNAMIC + " for user "
                 + userId);
@@ -233,15 +244,57 @@ public class ThemeOverlayHelper {
             OverlayIdentifier identifier, int userId, boolean applyToSystem,
             Set<Integer> profileIds) {
         transaction.setEnabled(identifier, true, userId);
+        preserveUIStylePrecedence(transaction, userId);
 
         // All generated color overlays must also be applied to the system user for SystemUI.
         if (applyToSystem && userId != UserHandle.SYSTEM.getIdentifier()) {
             transaction.setEnabled(identifier, true, UserHandle.SYSTEM.getIdentifier());
+            preserveUIStylePrecedence(transaction, UserHandle.SYSTEM.getIdentifier());
         }
 
         // And to all associated managed profiles.
         for (int profileId : profileIds) {
             transaction.setEnabled(identifier, true, profileId);
+            preserveUIStylePrecedence(transaction, profileId);
+        }
+    }
+
+    /**
+     * Keeps the active UI style and the shishufied_colors tokens above dynamic_<userId>.
+     *
+     * OMS applies setHighestPriority on every TYPE_SET_ENABLED request, so re-enabling an
+     * already enabled overlay moves it back to the top. Requests run in order: the UI style
+     * goes first and the tokens last, which leaves the tokens above the style.
+     * Must be called after the dynamic overlay's setEnabled in the same transaction.
+     */
+    private void preserveUIStylePrecedence(OverlayManagerTransaction.Builder transaction,
+            int userId) {
+        final UserHandle userHandle = UserHandle.of(userId);
+        try {
+            final List<OverlayIdentifier> uiStyles = new ArrayList<>();
+            OverlayIdentifier tokens = null;
+            for (OverlayInfo info :
+                    mOverlayManager.getOverlayInfosForTarget(ANDROID_PACKAGE, userHandle)) {
+                if (!info.isEnabled()) {
+                    continue;
+                }
+                final OverlayIdentifier id =
+                        new OverlayIdentifier(info.packageName, info.overlayName);
+                if (SYSUI_PACKAGE.equals(info.packageName)
+                        && OVERLAY_NAME_SHISHUFIED_COLORS.equals(info.overlayName)) {
+                    tokens = id;
+                } else if (OVERLAY_CATEGORY_UI_STYLE_ANDROID.equals(info.category)) {
+                    uiStyles.add(id);
+                }
+            }
+            for (OverlayIdentifier id : uiStyles) {
+                transaction.setEnabled(id, true, userId);
+            }
+            if (tokens != null) {
+                transaction.setEnabled(tokens, true, userId);
+            }
+        } catch (Exception e) {
+            Slog.w(TAG, "Failed to preserve UIStyle overlay precedence for user " + userId, e);
         }
     }
 
@@ -309,6 +362,11 @@ public class ThemeOverlayHelper {
     @VisibleForTesting(visibility = VisibleForTesting.Visibility.PACKAGE)
     public FabricatedOverlay createDynamicOverlay(ColorScheme lightColorScheme,
             ColorScheme darkColorScheme, int userId) {
+        return createDynamicOverlay(lightColorScheme, darkColorScheme, userId, null);
+    }
+
+    public FabricatedOverlay createDynamicOverlay(ColorScheme lightColorScheme,
+            ColorScheme darkColorScheme, int userId, Resources resources) {
         FabricatedOverlay overlay = new FabricatedOverlay.Builder(ANDROID_PACKAGE,
                 OVERLAY_NAME_DYNAMIC + "_" + userId, ANDROID_PACKAGE).build();
 
