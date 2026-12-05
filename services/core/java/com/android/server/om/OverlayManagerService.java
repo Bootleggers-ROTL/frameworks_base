@@ -1179,7 +1179,8 @@ public final class OverlayManagerService extends SystemService {
             OverlayInfo overlayInfo = mImpl.getOverlayInfo(overlay, realUserId);
 
             if (overlayInfo == null) {
-                return;
+                throw new IllegalArgumentException("Unable to retrieve overlay information for "
+                        + overlay);
             }
 
             int callingUid = Binder.getCallingUid();
