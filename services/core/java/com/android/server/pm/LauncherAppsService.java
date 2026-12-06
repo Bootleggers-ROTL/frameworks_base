@@ -286,6 +286,11 @@ public class LauncherAppsService extends SystemService {
             mCallbackHandler = BackgroundThread.getHandler();
             mDpm = (DevicePolicyManager) mContext.getSystemService(Context.DEVICE_POLICY_SERVICE);
             mAppLockManagerInternal = LocalServices.getService(AppLockManagerServiceInternal.class);
+            if (mAppLockManagerInternal != null) {
+                mAppLockManagerInternal.registerPackageHiddenChangeListener(
+                        (packageName, userId) -> mCallbackHandler.post(
+                                () -> notifyPackageChanged(packageName, UserHandle.of(userId))));
+            }
             mInternal = new LocalService();
             registerSettingsObserver();
         }
@@ -2640,6 +2645,29 @@ public class LauncherAppsService extends SystemService {
             }
         }
 
+        private void notifyPackageChanged(String packageName, UserHandle user) {
+            final int n = mListeners.beginBroadcast();
+            try {
+                for (int i = 0; i < n; i++) {
+                    IOnAppsChangedListener listener = mListeners.getBroadcastItem(i);
+                    BroadcastCookie cookie = (BroadcastCookie) mListeners.getBroadcastCookie(i);
+                    if (!isEnabledProfileOf(cookie, user, "onPackageModified")) {
+                        continue;
+                    }
+                    if (!isPackageVisibleToListener(packageName, cookie, user)) {
+                        continue;
+                    }
+                    try {
+                        listener.onPackageChanged(user, packageName);
+                    } catch (RemoteException re) {
+                        Slog.d(TAG, "onPackageChanged: Callback failed ", re);
+                    }
+                }
+            } finally {
+                mListeners.finishBroadcast();
+            }
+        }
+
         @VisibleForTesting(visibility = VisibleForTesting.Visibility.PRIVATE)
         class MyPackageMonitor extends PackageMonitor implements ShortcutChangeListener {
 
@@ -2694,27 +2722,7 @@ public class LauncherAppsService extends SystemService {
             }
 
             private void onPackageChanged(String packageName) {
-                UserHandle user = new UserHandle(getChangingUserId());
-                final int n = mListeners.beginBroadcast();
-                try {
-                    for (int i = 0; i < n; i++) {
-                        IOnAppsChangedListener listener = mListeners.getBroadcastItem(i);
-                        BroadcastCookie cookie = (BroadcastCookie) mListeners.getBroadcastCookie(i);
-                        if (!isEnabledProfileOf(cookie, user, "onPackageModified")) {
-                            continue;
-                        }
-                        if (!isPackageVisibleToListener(packageName, cookie, user)) {
-                            continue;
-                        }
-                        try {
-                            listener.onPackageChanged(user, packageName);
-                        } catch (RemoteException re) {
-                            Slog.d(TAG, "onPackageChanged: Callback failed ", re);
-                        }
-                    }
-                } finally {
-                    mListeners.finishBroadcast();
-                }
+                notifyPackageChanged(packageName, new UserHandle(getChangingUserId()));
             }
 
             @Override

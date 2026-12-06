@@ -68,6 +68,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
+import java.util.concurrent.CopyOnWriteArrayList
+
 internal val TAG = AppLockManagerService::class.simpleName
 
 private const val ACTION_APP_LOCK_TIMEOUT = "com.android.server.app.AppLockManagerService.APP_LOCK_TIMEOUT"
@@ -97,6 +99,8 @@ class AppLockManagerService(
     private var isDeviceSecure = false
 
     private val mutex = Mutex()
+    private val packageHiddenChangeListeners =
+        CopyOnWriteArrayList<AppLockManagerServiceInternal.PackageHiddenChangeListener>()
 
     @GuardedBy("mutex")
     private val userConfigMap = ArrayMap<Int, AppLockConfig>()
@@ -741,6 +745,7 @@ class AppLockManagerService(
         enforceCallingPermission("setPackageHidden")
         val actualUserId = getActualUserId(userId, "setPackageHidden")
         serviceScope.launch {
+            var changed = false
             mutex.withLock {
                 val config = userConfigMap[actualUserId] ?: run {
                     Slog.e(TAG, "setPackageHidden requested by unknown " +
@@ -750,8 +755,14 @@ class AppLockManagerService(
                 if (!config.hidePackage(packageName, hide)) {
                     return@withLock
                 }
+                changed = true
                 withContext(Dispatchers.IO) {
                     config.write()
+                }
+            }
+            if (changed) {
+                packageHiddenChangeListeners.forEach {
+                    it.onPackageHiddenChanged(packageName, actualUserId)
                 }
             }
         }
@@ -1147,6 +1158,12 @@ class AppLockManagerService(
                 }
                 list.toSet()
             }
+        }
+
+        override fun registerPackageHiddenChangeListener(
+            listener: AppLockManagerServiceInternal.PackageHiddenChangeListener
+        ) {
+            packageHiddenChangeListeners.addIfAbsent(listener)
         }
     }
 

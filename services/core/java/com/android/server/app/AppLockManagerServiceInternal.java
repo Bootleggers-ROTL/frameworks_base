@@ -77,4 +77,16 @@ public interface AppLockManagerServiceInternal {
      * @return a hash set of package names.
      */
     Set<String> getHiddenPackages(int userId);
+
+    /**
+     * Listener notified when a package's hidden-from-launcher state changes.
+     */
+    interface PackageHiddenChangeListener {
+        void onPackageHiddenChanged(String packageName, int userId);
+    }
+
+    /**
+     * Register a listener for hidden-from-launcher package state changes.
+     */
+    void registerPackageHiddenChangeListener(PackageHiddenChangeListener listener);
 }
