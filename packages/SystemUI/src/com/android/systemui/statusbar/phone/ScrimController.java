@@ -1168,6 +1168,17 @@ public class ScrimController implements ViewTreeObserver.OnPreDrawListener, Dump
             if (mKeyguardOccluded || hideNotificationScrim) {
                 mNotificationsAlpha = 0;
             }
+            if (mTransparentScrimBackground
+                    && (mState == ScrimState.KEYGUARD || mState == ScrimState.SHADE_LOCKED)) {
+                // 0 = plain lockscreen, 1 = shade fully open. Keeps the lockscreen dim as is.
+                final float shadeProgress = mState == ScrimState.SHADE_LOCKED
+                        ? 1f
+                        : MathUtils.saturate(
+                                Math.max(mTransitionToFullShadeProgress, mQsExpansion));
+                mBehindAlpha = MathUtils.lerp(mBehindAlpha,
+                        mBehindAlpha * mTransparentBehindScrimAmount, shadeProgress);
+                mNotificationsAlpha *= mTransparentNotifScrimAmount;
+            }
         }
         if (mState != ScrimState.UNLOCKED) {
             mAnimatingPanelExpansionOnUnlock = false;
