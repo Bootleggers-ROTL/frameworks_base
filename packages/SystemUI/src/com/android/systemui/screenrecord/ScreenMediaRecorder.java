@@ -369,8 +369,8 @@ public class ScreenMediaRecorder {
     public Uri createRecordingUri() {
         String saveDate = new SimpleDateFormat("yyyyMMdd-HHmmss").format(new Date());
         String fileName = mStartTimeMillis > 0L
-                ? String.format("screen-%s-%d.mp4", saveDate, mStartTimeMillis)
-                : String.format("screen-%s.mp4", saveDate);
+                ? String.format("ScreenRecord-%s-%d.mp4", saveDate, mStartTimeMillis)
+                : String.format("ScreenRecord-%s.mp4", saveDate);
 
         ContentValues values = new ContentValues();
         values.put(MediaStore.Video.Media.DISPLAY_NAME, fileName);
