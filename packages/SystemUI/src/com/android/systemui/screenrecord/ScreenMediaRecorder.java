@@ -24,10 +24,13 @@ import static com.android.systemui.screenrecord.ScreenRecordingAudioSource.MIC_A
 
 import android.annotation.Nullable;
 import android.app.ActivityManager;
+import android.app.ActivityTaskManager;
+import android.content.ComponentName;
 import android.content.ContentProvider;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
+import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.drawable.Icon;
 import android.hardware.display.DisplayManager;
@@ -98,6 +101,7 @@ public class ScreenMediaRecorder {
     private ScreenRecordingAudioSource mAudioSource;
     private Long mStartTimeMillis = 0L;
     private final MediaProjectionCaptureTarget mCaptureRegion;
+    @Nullable private String mCapturedAppPackage;
     private final Handler mHandler;
     private final int mDisplayId;
     private final AtomicBoolean mIsStarted = new AtomicBoolean();
@@ -138,6 +142,7 @@ public class ScreenMediaRecorder {
         if (mCaptureRegion != null) {
             projection.setLaunchCookie(mCaptureRegion.getLaunchCookie());
             projection.setTaskId(mCaptureRegion.getTaskId());
+            mCapturedAppPackage = resolveCapturedAppName();
         }
         final MediaProjectionCallback mediaProjectionCallback = new MediaProjectionCallback(
                 mListener, mContext.getUserId());
@@ -368,8 +373,8 @@ public class ScreenMediaRecorder {
 
     public Uri createRecordingUri() {
         String saveDate = new SimpleDateFormat("yyyyMMdd-HHmmss").format(new Date());
-        String fileName = mStartTimeMillis > 0L
-                ? String.format("ScreenRecord-%s-%d.mp4", saveDate, mStartTimeMillis)
+        String fileName = mCapturedAppPackage != null && !mCapturedAppPackage.isEmpty()
+                ? String.format("ScreenRecord-%s_%s.mp4", saveDate, mCapturedAppPackage)
                 : String.format("ScreenRecord-%s.mp4", saveDate);
 
         ContentValues values = new ContentValues();
@@ -443,6 +448,44 @@ public class ScreenMediaRecorder {
         }
         if (mTempAudioFile != null) {
             mTempAudioFile.delete();
+        }
+    }
+
+    /**
+     * Retrieves the package name only if it's recording exclusively. 
+     */
+    @Nullable
+    private String resolveCapturedAppName() {
+        try {
+            String pkg = null;
+            // TODO: if MediaProjectionCaptureTarget gets a packageName field, use it first
+            // (needed when the app was launched from the selector and taskId is still -1).
+            int taskId = mCaptureRegion.getTaskId();
+            if (taskId > 0) {
+                for (ActivityManager.RunningTaskInfo task
+                        : ActivityTaskManager.getInstance().getTasks(Integer.MAX_VALUE)) {
+                    if (task.taskId != taskId) continue;
+                    ComponentName cn = task.baseActivity != null ? task.baseActivity
+                            : (task.baseIntent != null ? task.baseIntent.getComponent() : null);
+                    if (cn != null) pkg = cn.getPackageName();
+                    break;
+                }
+            }
+            if (pkg == null) return null;
+            PackageManager pm = mContext.getPackageManager();
+            String name = pkg;
+            try {
+                name = pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString();
+            } catch (PackageManager.NameNotFoundException e) {
+                // fall back to package name
+            }
+            name = name.trim().replaceAll("[^\\p{L}\\p{N}._-]+", "_")
+                    .replaceAll("^_+|_+$", "");
+            if (name.length() > 40) name = name.substring(0, 40);
+            return name.isEmpty() ? null : name;
+        } catch (Exception e) {
+            Log.w(TAG, "Could not resolve captured app name", e);
+            return null;
         }
     }
 
