@@ -94,10 +94,8 @@ class PureColorSpecResolver(private val pureColorSettingsReader: PureColorSettin
             pureColorPurityValue = pureColorPurity.value
             pureColorTertiaryPurityValue = pureColorTertiaryPurity.value
             tonalAccent = PureColorPaletteSpec.TonalAccentSpec(
-                lightArgb = argb(tonalLightHex),
-                darkArgb = argb(tonalDarkHex),
-                lightTone = tone(tonalLightHex),
-                darkTone = tone(tonalDarkHex),
+                argb(tonalLightHex), argb(tonalDarkHex),
+                tone(tonalLightHex), tone(tonalDarkHex)
             )
         }
     }
